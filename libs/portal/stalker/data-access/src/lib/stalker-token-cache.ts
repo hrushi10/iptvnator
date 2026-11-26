@@ -1,5 +1,22 @@
+import {
+    getStalkerAuthDiagnostics,
+    type StalkerDiagnosticContext,
+} from '@iptvnator/shared/interfaces';
+import type { StalkerAuthenticationResult } from './stalker-auth.types';
+
+interface DiagnosticSession {
+    generation: number;
+    handshakeAt?: number;
+}
+
+export interface StalkerTokenResult {
+    token: string | null;
+    serialNumber?: string;
+    diagnosticSession?: DiagnosticSession;
+}
+
 export interface StalkerPendingAuth {
-    promise: Promise<{ token: string; serialNumber?: string }>;
+    promise: Promise<StalkerTokenResult & { token: string }>;
     identityFingerprint: string;
 }
 
@@ -15,8 +32,14 @@ export interface StalkerPendingAuth {
 export class StalkerTokenCache {
     private readonly tokens = new Map<
         string,
-        { token: string; identityFingerprint: string }
+        {
+            token: string;
+            identityFingerprint: string;
+            diagnostic?: DiagnosticSession;
+        }
     >();
+    private generation = 0;
+    private readonly lastWatchdogGeneration = new Map<string, number>();
     private readonly pending = new Map<string, StalkerPendingAuth>();
 
     /**
@@ -27,11 +50,81 @@ export class StalkerTokenCache {
         return this.tokens.get(playlistId)?.token || null;
     }
 
-    set(playlistId: string, token: string, sessionFingerprint: string): void {
+    set(
+        playlistId: string,
+        token: string,
+        sessionFingerprint: string,
+        authentication?: StalkerAuthenticationResult,
+        previousToken?: string
+    ): void {
+        const bridge = getStalkerAuthDiagnostics();
+        const handshake = authentication?.diagnosticHandshake;
+        const diagnostic = bridge
+            ? {
+                  generation: ++this.generation,
+                  handshakeAt: handshake?.completedAt,
+              }
+            : undefined;
+        const previous = previousToken ?? this.get(playlistId);
         this.tokens.set(playlistId, {
             token,
             identityFingerprint: sessionFingerprint,
+            diagnostic,
         });
+
+        if (diagnostic) {
+            const event =
+                previous === token
+                    ? 'session_reused'
+                    : previous
+                      ? 'session_renewed'
+                      : 'session_created';
+            bridge?.session(event, {
+                operationId: handshake?.operationId,
+                sessionGeneration: diagnostic.generation,
+                sinceHandshakeMs:
+                    diagnostic.handshakeAt === undefined
+                        ? undefined
+                        : Math.round(
+                              performance.now() - diagnostic.handshakeAt
+                          ),
+            });
+        }
+    }
+
+    diagnosticSession(playlistId: string) {
+        return this.tokens.get(playlistId)?.diagnostic;
+    }
+
+    result(playlistId: string, token: string, serialNumber?: string) {
+        const diagnosticSession = this.diagnosticSession(playlistId);
+        return {
+            token,
+            serialNumber,
+            ...(diagnosticSession ? { diagnosticSession } : {}),
+        };
+    }
+
+    requestDiagnostic(
+        playlistId: string,
+        session: DiagnosticSession | undefined,
+        watchdog: boolean
+    ): StalkerDiagnosticContext {
+        if (!session) return {};
+        const lastWatchdog = this.lastWatchdogGeneration.get(playlistId);
+        if (watchdog)
+            this.lastWatchdogGeneration.set(playlistId, session.generation);
+        return {
+            sessionGeneration: session.generation,
+            sinceHandshakeMs:
+                session.handshakeAt === undefined
+                    ? undefined
+                    : Math.round(performance.now() - session.handshakeAt),
+            sameGenerationAsWatchdog:
+                lastWatchdog === undefined
+                    ? undefined
+                    : session.generation === lastWatchdog,
+        };
     }
 
     clear(playlistId: string): void {

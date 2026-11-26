@@ -1,3 +1,4 @@
+import { observeStalkerHls403 } from '../web-video-support/stalker-hls-diagnostics';
 import type Artplayer from 'artplayer';
 import type { Option } from 'artplayer';
 import Hls, { type ErrorData, type ManifestParsedData } from 'hls.js';
@@ -152,10 +153,12 @@ export class ArtPlayerSourceSession {
                 }
                 this.handleHlsManifestParsed(url, data);
             };
+            const reportForbidden = observeStalkerHls403(url);
             this.hlsErrorListener = (_event, data) => {
                 if (this.destroyed || this.hls !== hls) {
                     return;
                 }
+                reportForbidden?.(data);
                 this.handleHlsError(url, data);
             };
             hls.on(Hls.Events.MANIFEST_PARSED, this.hlsManifestListener);

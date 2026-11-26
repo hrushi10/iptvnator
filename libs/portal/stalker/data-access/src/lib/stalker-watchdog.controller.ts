@@ -270,8 +270,8 @@ export class StalkerWatchdogController {
             });
         } catch (error) {
             // Keep failures non-fatal; the next tick can recover after a
-            // token refresh. Never retry or escalate: a missed ping does not
-            // invalidate authentication.
+            // token refresh. The shared client may retire the refused
+            // token; this controller never retries or escalates the ping.
             this.deps.logger.warn('Watchdog ping failed:', error);
         } finally {
             this.inFlight.delete(playlistId);

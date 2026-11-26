@@ -1,6 +1,7 @@
 import type { StalkerRequestOptions } from './stalker-request-options';
 import {
     extractStalkerAuthFailureBody,
+    getStalkerAuthDiagnostics,
     isFullStalkerPortalPlaylist,
     type Playlist,
     STALKER_REQUEST,
@@ -9,7 +10,16 @@ import type { DataService } from '@iptvnator/services';
 import { StalkerPortalError } from './stalker-portal-error';
 import { isStalkerAuthorizationFailure } from './stalker-response-classification';
 import { stalkerSessionFingerprint } from './stalker-session-store';
-import type { StalkerTokenCache } from './stalker-token-cache';
+import type {
+    StalkerTokenCache,
+    StalkerTokenResult,
+} from './stalker-token-cache';
+
+interface RequestAttempt {
+    operationId: string;
+    authAttempt: 1 | 2;
+    renewalAttempted: boolean;
+}
 
 /** Authenticated request + one-shot session renewal shared by all callers. */
 export class StalkerAuthenticatedRequestClient {
@@ -19,7 +29,7 @@ export class StalkerAuthenticatedRequestClient {
         private readonly ensureToken: (
             playlist: Playlist,
             options: StalkerRequestOptions
-        ) => Promise<{ token: string | null; serialNumber?: string }>,
+        ) => Promise<StalkerTokenResult>,
         private readonly assertCurrent: (
             playlist: Playlist,
             sessionFingerprint: string
@@ -30,17 +40,59 @@ export class StalkerAuthenticatedRequestClient {
         playlist: Playlist,
         params: Record<string, string | number>,
         retryOnAuthFailure = true,
-        options: StalkerRequestOptions = {}
+        options: StalkerRequestOptions = {},
+        previousAttempt?: RequestAttempt
     ): Promise<T> {
         // Bind the whole request to one immutable connection snapshot. An
         // Edit can replace the authoritative endpoint/mode while transport is
         // in flight; its old response must never reach a store or player.
         const configuration = { ...playlist } as Playlist;
         const sessionFingerprint = stalkerSessionFingerprint(configuration);
-        const { token, serialNumber } = await this.ensureToken(
-            configuration,
-            options
-        );
+        const bridge = getStalkerAuthDiagnostics();
+        const attempt =
+            previousAttempt ??
+            (bridge
+                ? ({
+                      operationId: crypto.randomUUID(),
+                      authAttempt: 1,
+                      renewalAttempted: false,
+                  } as const)
+                : undefined);
+        const watchdog =
+            params.action === 'get_events' && params.type === 'watchdog';
+        let session: StalkerTokenResult;
+        try {
+            session = await this.ensureToken(
+                configuration,
+                attempt ? { ...options, diagnostic: attempt } : options
+            );
+        } catch (error) {
+            if (attempt) {
+                bridge?.session(
+                    watchdog
+                        ? 'watchdog_ping_session_unavailable'
+                        : 'portal_request_session_unavailable',
+                    attempt,
+                    params.action
+                );
+            }
+            throw error;
+        }
+
+        const { token, serialNumber } = session;
+        const diagnostic = attempt && {
+            ...attempt,
+            ...this.tokens.requestDiagnostic(
+                configuration._id,
+                session.diagnosticSession,
+                watchdog
+            ),
+        };
+        const retryAttempt = attempt && {
+            ...attempt,
+            authAttempt: 2 as const,
+            renewalAttempted: true,
+        };
 
         try {
             const response = await this.dataService.sendIpcEvent<T>(
@@ -51,6 +103,7 @@ export class StalkerAuthenticatedRequestClient {
                     params,
                     ...(options.silent ? { silent: true } : {}),
                     token,
+                    ...(diagnostic ? { diagnostic } : {}),
                     ...(serialNumber ? { serialNumber } : {}),
                 }
             );
@@ -62,7 +115,8 @@ export class StalkerAuthenticatedRequestClient {
                     token,
                     response,
                     retryOnAuthFailure,
-                    options
+                    options,
+                    retryAttempt
                 );
             }
             return response;
@@ -83,7 +137,8 @@ export class StalkerAuthenticatedRequestClient {
                         configuration,
                         params,
                         false,
-                        options
+                        options,
+                        retryAttempt
                     );
                 }
             }
@@ -99,11 +154,18 @@ export class StalkerAuthenticatedRequestClient {
         failedToken: string | null,
         failure: unknown,
         retryOnAuthFailure: boolean,
-        options: StalkerRequestOptions
+        options: StalkerRequestOptions,
+        retryAttempt?: RequestAttempt
     ): Promise<T> {
         this.tokens.retireFailed(playlist._id, failedToken);
         if (retryOnAuthFailure && isFullStalkerPortalPlaylist(playlist)) {
-            return this.request<T>(playlist, params, false, options);
+            return this.request<T>(
+                playlist,
+                params,
+                false,
+                options,
+                retryAttempt
+            );
         }
 
         const failureBody = extractStalkerAuthFailureBody(failure) ?? undefined;

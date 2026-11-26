@@ -1,6 +1,7 @@
 import type { StalkerRequestOptions } from './stalker-request-options';
 export interface StalkerAuthTransport { sendIpcEvent<T = unknown>(type: string, payload?: unknown): T | Promise<T> }
 import {
+    getStalkerAuthDiagnostics,
     STALKER_REQUEST,
     STALKER_STB_PROFILE_PARAMS,
 } from '@iptvnator/shared/interfaces';
@@ -87,6 +88,7 @@ export class StalkerAuthApi {
                         macAddress,
                         params,
                         ...(options.silent ? { silent: true } : {}),
+                        ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
                         ...(normalizedIdentity.serialNumber
                             ? { serialNumber: normalizedIdentity.serialNumber }
                             : {}),
@@ -186,6 +188,7 @@ export class StalkerAuthApi {
                         macAddress,
                         params,
                         ...(options.silent ? { silent: true } : {}),
+                        ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
                         token,
                         ...(normalizedIdentity.serialNumber
                             ? { serialNumber: normalizedIdentity.serialNumber }
@@ -239,6 +242,7 @@ export class StalkerAuthApi {
                         macAddress,
                         params,
                         ...(options.silent ? { silent: true } : {}),
+                        ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
                         token,
                         ...(normalizedIdentity.serialNumber
                             ? { serialNumber: normalizedIdentity.serialNumber }
@@ -269,6 +273,9 @@ export class StalkerAuthApi {
     ): Promise<StalkerAuthenticationResult> {
         const normalizedIdentity = normalizeStalkerPortalIdentity(identity);
 
+        const diagnostic = options.diagnostic ?? (getStalkerAuthDiagnostics()
+            ? { operationId: crypto.randomUUID() }
+            : undefined);
         assertNotAborted(options.signal);
         const handshake = await this.performHandshake(
             portalUrl,
@@ -276,8 +283,11 @@ export class StalkerAuthApi {
             normalizedIdentity,
             options.storedToken,
             options.signal,
-            options
+            diagnostic ? { ...options, diagnostic } : options
         );
+        const diagnosticHandshake = diagnostic
+            ? { operationId: diagnostic.operationId, completedAt: performance.now() }
+            : undefined;
 
         // An unchanged stored token is already an adopted session — the
         // profile round trip is what token persistence saves. `not_valid`
@@ -291,7 +301,11 @@ export class StalkerAuthApi {
             !handshake.notValid &&
             handshake.token === options.storedToken
         ) {
-            return { token: handshake.token, reusedStoredToken: true };
+            return {
+                token: handshake.token,
+                reusedStoredToken: true,
+                ...(diagnosticHandshake ? { diagnosticHandshake } : {}),
+            };
         }
 
         // The abandoned-attempt guard that matters: this is the call that
@@ -308,6 +322,7 @@ export class StalkerAuthApi {
                 notValidToken: handshake.notValid,
                 signal: options.signal,
                 ...(options.silent ? { silent: true } : {}),
+                ...(diagnostic ? { diagnostic } : {}),
             }
         );
 
@@ -319,7 +334,7 @@ export class StalkerAuthApi {
             macAddress,
             handshake,
             normalizedIdentity,
-            options
+            diagnostic ? { ...options, diagnostic } : options
         );
         const resolved = profileResponse?.js;
 
@@ -328,6 +343,7 @@ export class StalkerAuthApi {
             accountInfo: resolved?.account_info,
             profileResponse,
             reusedStoredToken: false,
+            ...(diagnosticHandshake ? { diagnosticHandshake } : {}),
             watchdogTimeoutSeconds: toFiniteNumber(resolved?.watchdog_timeout),
             timeslotSeconds: toFiniteNumber(resolved?.timeslot),
         };
@@ -398,6 +414,7 @@ export class StalkerAuthApi {
                     notValidToken: handshake.notValid,
                     signal: options.signal,
                     ...(options.silent ? { silent: true } : {}),
+                    ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
                 }
             );
             settled = retried;

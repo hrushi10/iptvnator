@@ -1,3 +1,4 @@
+import { observeStalkerHls403 } from '../web-video-support/stalker-hls-diagnostics';
 import {
     Component,
     ElementRef,
@@ -218,11 +219,7 @@ export class HtmlVideoPlayerComponent implements OnInit, OnChanges, OnDestroy {
             // would overwrite that richer override.
 
             if (sourceKind === PlaybackSourceKind.Dash) {
-                debugHtmlPlayer(
-                    'Using Shaka Player for DASH stream:',
-                    channel.name,
-                    url
-                );
+                debugHtmlPlayer('Using Shaka Player for DASH stream');
                 const session = this.getShakaSession();
                 this.bindControlsSource({ kind: 'shaka', session });
                 session.start(this.videoPlayer.nativeElement, url, channel.drm);
@@ -238,11 +235,7 @@ export class HtmlVideoPlayerComponent implements OnInit, OnChanges, OnDestroy {
                 sourceKind === PlaybackSourceKind.MpegTs &&
                 mpegts.isSupported()
             ) {
-                debugHtmlPlayer(
-                    'Using mpegts.js for TS stream:',
-                    channel.name,
-                    url
-                );
+                debugHtmlPlayer('Using mpegts.js for TS stream');
                 this.mpegtsPlayer = mpegts.createPlayer({
                     type: 'mpegts',
                     isLive: this.isLive(),
@@ -283,8 +276,10 @@ export class HtmlVideoPlayerComponent implements OnInit, OnChanges, OnDestroy {
                     if (this.hls !== hls) return;
                     this.handleHlsManifestParsed(url, data);
                 });
+                const reportForbidden = observeStalkerHls403(channel.url);
                 hls.on(Hls.Events.ERROR, (_, data) => {
                     if (this.hls !== hls) return;
+                    reportForbidden?.(data);
                     this.handleHlsError(url, data);
                 });
                 hls.attachMedia(this.videoPlayer.nativeElement);

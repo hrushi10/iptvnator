@@ -69,6 +69,39 @@ agent-browser connect ws://127.0.0.1:9222/devtools/page/<iptvnator-page-id>
 agent-browser screenshot /tmp/iptvnator-cdp.png
 ```
 
+## Stalker authentication and HLS 403
+
+From the repository root in Windows PowerShell, use Node from `.nvmrc` and
+the project's pinned pnpm version:
+
+```powershell
+corepack enable
+pnpm install --frozen-lockfile
+$env:IPTVNATOR_STALKER_AUTH_DIAG = '1'
+$env:NX_TUI = 'false'
+$env:NX_TASKS_RUNNER_DYNAMIC_OUTPUT = 'false'
+pnpm run serve:backend 2>&1 |
+    ForEach-Object {
+        if ("$_" -match '(\[IPTV-AUTH-DIAG\] [a-z_0-9]+ \{.*\})') { $Matches[1] }
+    } |
+    Tee-Object -FilePath stalker-auth-diagnostics.log
+```
+
+The tagged lines come from the Electron main-process terminal. Renderer
+instrumentation forwards its events there, so DevTools Console and Network
+exports are unnecessary. The flag is off by default. After stopping the app,
+use `Remove-Item Env:IPTVNATOR_STALKER_AUTH_DIAG` to disable it in that shell.
+Leave broad IPC, startup and console tracing off for this capture.
+
+Start capture before opening the active source. Select the HTML5 video player
+to reproduce the reported HTML5/HLS.js path. Play the affected title and note
+whether playback was active, paused, or resuming at the first failure. Then open one previously unopened category, replay the same title
+once, and try one other title if needed. Share the tagged log and the UTC
+times and order of these actions. Refer to titles generically. Keep raw
+DevTools output, HAR files, URLs and provider credentials private. The
+provider can use the UTC failure time, HTTP status and allowlisted denial
+reason to look up the authorized session through its own support channel.
+
 ## E2E process cleanup and packaged diagnostics
 
 Playwright launches Electron through `cmd.exe` on Windows. If graceful E2E

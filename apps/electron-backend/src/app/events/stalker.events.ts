@@ -1,5 +1,8 @@
 import { sourceProbeControl } from './source-probe-control';
-import type { SourceProbeContext } from '@iptvnator/shared/interfaces';
+import type {
+    SourceProbeContext,
+    StalkerDiagnosticContext,
+} from '@iptvnator/shared/interfaces';
 /**
  * This module handles all Stalker portal related IPC communications
  * between the frontend and the electron backend.
@@ -16,10 +19,16 @@ import {
     buildStalkerIdentityRequestContext,
     buildStalkerRequestUrl,
 } from '@iptvnator/shared/interfaces';
+import {
+    beginStalkerRequestDiagnostic,
+    registerStalkerAuthDiagnosticEvents,
+} from '../services/stalker-auth-diagnostics';
 import { rememberStalkerPlaybackContext } from '../services/stalker-playback-context.service';
 import { emitPortalDebugEvent } from './portal-debug.events';
 import {
     classifyExpectedPortalFailure,
+    isCancelledPortalRequest,
+    readHttpStatus,
     logPortalRequestFailure,
 } from './portal-request-outcome';
 import { assertRemoteUrlAllowed } from './url-safety';
@@ -44,6 +53,8 @@ export default class StalkerEvents {
     }
 }
 
+registerStalkerAuthDiagnosticEvents();
+
 type StalkerResponseData = {
     js?: {
         cmd?: unknown;
@@ -66,6 +77,7 @@ ipcMain.handle(
             serialNumber?: string;
             requestId?: string;
             probe?: SourceProbeContext;
+            diagnostic?: StalkerDiagnosticContext;
             /**
              * Set by endpoint discovery only. Its probes walk several candidate
              * paths on one host and expect most of them to fail, so their
@@ -81,6 +93,10 @@ ipcMain.handle(
             payload.probe
         );
         const startedAt = Date.now();
+        const diagnostic = beginStalkerRequestDiagnostic(
+            event.sender?.id ?? 0,
+            payload
+        );
         let debugRequest: Record<string, unknown> | undefined;
         let requestUrlForLog = payload.url;
         let guardToken: HostRequestToken | null = null;
@@ -207,8 +223,13 @@ ipcMain.handle(
                 emitPortalDebugEvent(debugEvent);
             }
 
+            diagnostic?.response(response.status, responseData);
             return responseData;
         } catch (error) {
+            diagnostic?.error(
+                readHttpStatus(error)?.status,
+                isCancelledPortalRequest(error)
+            );
             if (payload.requestId) {
                 const debugEvent: PortalDebugEvent = {
                     requestId: payload.requestId,

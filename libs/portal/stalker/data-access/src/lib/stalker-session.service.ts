@@ -35,7 +35,7 @@ import {
     StalkerSessionStore,
     type PersistedStalkerSession,
 } from './stalker-session-store';
-import { StalkerTokenCache } from './stalker-token-cache';
+import { StalkerTokenCache, type StalkerTokenResult } from './stalker-token-cache';
 import { StalkerWatchdogController } from './stalker-watchdog.controller';
 
 export {
@@ -146,12 +146,16 @@ export class StalkerSessionService {
     setCachedToken(
         playlistId: string,
         token: string,
-        identitySource: PlaylistMeta
+        identitySource: PlaylistMeta,
+        authentication?: StalkerAuthenticationResult,
+        previousToken?: string
     ): void {
         this.tokens.set(
             playlistId,
             token,
-            stalkerSessionFingerprint(identitySource)
+            stalkerSessionFingerprint(identitySource),
+            authentication,
+            previousToken
         );
     }
 
@@ -311,7 +315,7 @@ export class StalkerSessionService {
     async ensureToken(
         playlist: Playlist,
         options: StalkerRequestOptions = {}
-    ): Promise<{ token: string | null; serialNumber?: string }> {
+    ): Promise<StalkerTokenResult> {
         const pendingRepair = this.portalRepairDiscoveries.waitIfPending(
             playlist._id
         );
@@ -333,7 +337,7 @@ export class StalkerSessionService {
         // Only the session negotiated for THIS identity may be reused.
         const cachedToken = this.tokens.takeFor(playlist._id, fingerprint);
         if (cachedToken) {
-            return { token: cachedToken, serialNumber: identity.serialNumber };
+            return this.tokens.result(playlist._id, cachedToken, identity.serialNumber);
         }
 
         // Check if there's already a pending authentication for this playlist
@@ -391,6 +395,7 @@ export class StalkerSessionService {
                     {
                         ...(options.silent ? { silent: true } : {}),
                         storedToken: stored.token,
+                        ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
                         credentials: {
                             username: playlist.username,
                             password: playlist.password,
@@ -407,17 +412,15 @@ export class StalkerSessionService {
                 );
                 this.portalRepairDiscoveries.assertAvailable(playlist._id);
                 this.editedSessions.assertCurrent(playlist, fingerprint);
-                this.setCachedToken(playlist._id, result.token, playlist);
+                this.setCachedToken(playlist._id, result.token, playlist, result, stored.token);
+                const session = this.tokens.result(playlist._id, result.token, identity.serialNumber);
                 this.applySessionOutcome(
                     playlist._id,
                     result,
                     stored,
                     fingerprint
                 );
-                return {
-                    token: result.token,
-                    serialNumber: identity.serialNumber,
-                };
+                return session;
             } finally {
                 // Clean up pending promise regardless of success/failure
                 this.tokens.clearPending(playlist._id);
@@ -486,12 +489,9 @@ export class StalkerSessionService {
         // observe it as free while this handshake is starting.
         // No-op defaults: the executor runs synchronously and overwrites
         // both, but the compiler cannot prove that (TS2454).
-        let settleSlot: (value: {
-            token: string;
-            serialNumber?: string;
-        }) => void = () => undefined;
+        let settleSlot: (value: StalkerTokenResult & { token: string }) => void = () => undefined;
         let failSlot: (reason: unknown) => void = () => undefined;
-        const slot = new Promise<{ token: string; serialNumber?: string }>(
+        const slot = new Promise<StalkerTokenResult & { token: string }>(
             (resolve, reject) => {
                 settleSlot = resolve;
                 failSlot = reject;
@@ -503,6 +503,7 @@ export class StalkerSessionService {
         const slotEntry = { promise: slot, identityFingerprint: fingerprint };
         this.tokens.setPending(playlist._id, slotEntry);
 
+        const previousToken = this.tokens.get(playlist._id) ?? playlist.stalkerToken;
         // ensureToken() reads tokenCache before pendingAuth, so leaving the
         // old token there would hand a token this handshake is about to
         // invalidate to catalog and watchdog requests. Retiring it first
@@ -523,7 +524,7 @@ export class StalkerSessionService {
             );
             this.portalRepairDiscoveries.assertAvailable(playlist._id);
             this.editedSessions.assertCurrent(playlist, fingerprint);
-            this.setCachedToken(playlist._id, result.token, playlist);
+            this.setCachedToken(playlist._id, result.token, playlist, result, previousToken);
             // This path always ran a real get_profile, so the decoded cadence
             // is authoritative; the previous values are only the write-back
             // comparison baseline.
@@ -538,10 +539,7 @@ export class StalkerSessionService {
                 },
                 fingerprint
             );
-            settleSlot({
-                token: result.token,
-                serialNumber: identity.serialNumber,
-            });
+            settleSlot(this.tokens.result(playlist._id, result.token, identity.serialNumber));
             return result.accountInfo;
         } catch (error) {
             failSlot(error);

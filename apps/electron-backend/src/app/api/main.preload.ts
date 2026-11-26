@@ -3,6 +3,8 @@ import {
     HOSTED_SERVER_CONTROL,
     HOSTED_CLOUDFLARE_CONTROL,
     HOSTED_DEVICE_CONTROL,
+    STALKER_AUTH_DIAGNOSTICS_CHANNEL,
+    type StalkerAuthDiagnosticBridge,
 } from '@iptvnator/shared/interfaces';
 import { createAppMenuListener } from './app-menu-listener';
 import type {
@@ -1361,3 +1363,22 @@ applyPersistedZoomLevel({
 });
 
 contextBridge.exposeInMainWorld('electron', wrapElectronApi(electronApi));
+
+if (process.env.IPTVNATOR_STALKER_AUTH_DIAG === '1') {
+    const sendDiagnostic = (...args: unknown[]) => {
+        try {
+            ipcRenderer.send(STALKER_AUTH_DIAGNOSTICS_CHANNEL, ...args);
+        } catch {
+            // A renderer can be destroyed during shutdown. Diagnostics are best effort.
+        }
+    };
+    const diagnostics: StalkerAuthDiagnosticBridge = {
+        session: (event, context, operation) =>
+            sendDiagnostic('session', event, context, operation),
+        playbackStarted: (id, url) =>
+            sendDiagnostic('playback-started', id, url),
+        hlsForbidden: (id, stage, reason) =>
+            sendDiagnostic('hls-forbidden', id, stage, reason),
+    };
+    contextBridge.exposeInMainWorld('stalkerAuthDiagnostics', diagnostics);
+}

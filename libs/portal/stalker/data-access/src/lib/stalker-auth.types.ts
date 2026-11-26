@@ -68,6 +68,7 @@ export interface StalkerAuthenticateOptions extends StalkerRequestOptions {
 
 export interface StalkerAuthenticationResult {
     token: string;
+    diagnosticHandshake?: { operationId?: string; completedAt: number };
     accountInfo?: StalkerProfileResponse['js']['account_info'];
     /**
      * Raw envelope so callers can apply their own failure checks — endpoint

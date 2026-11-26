@@ -1027,9 +1027,11 @@ default**, echoed in the profile together with a per-user `timeslot` jitter
 that offsets the first periodic ping. `StalkerWatchdogController` starts with
 an immediate `init=1` ping on activation, applies the profile cadence when a
 profile is decoded (clamped to 30–3600 s against garbage), and otherwise uses
-the documented 120 s default. Failing to ping never invalidates the session —
-it only affects the portal's admin-panel "online" reporting — so ping failures
-are logged and never retried or escalated.
+the documented 120 s default. The watchdog uses the shared authenticated
+request client with its one-shot retry disabled. A classified auth failure
+retires the token only if it still matches the one in the cache. The controller
+does not retry or escalate the ping. The next ordinary request or watchdog tick
+can authenticate again through the same cache.
 
 The statement about online reporting describes reference middleware, not every
 provider fork. Stalkinator's `f854c63a` fix and the TV investigation document a
@@ -1047,6 +1049,30 @@ After five minutes hidden and silent, Chromium wakes page timers at most once
 per minute, which would halve a 30 s cadence while the window is minimized;
 worker timers are not subject to that page throttling. Where no worker can
 start, the controller falls back to a page `setInterval`.
+
+### Desktop authentication and HLS diagnostics
+
+Set `IPTVNATOR_STALKER_AUTH_DIAG=1` before launching Electron to write the
+`[IPTV-AUTH-DIAG]` timeline described in the
+[Electron debugging guide](../development/electron-debugging.md#stalker-authentication-and-hls-403).
+The main-process timeline includes allowlisted operation names, response
+classifications and status codes. Renderer session generations are local
+counters for session adoption. A repeated generation identifies the same
+in-memory adoption, even when multiple operations share the session.
+`sameGenerationAsWatchdog` compares with the last dispatched ping for that
+playlist. A second request attempt indicates that the auth retry path ran.
+A matching handshake event shows that retry actually negotiated a session.
+
+The HTML5 and ArtPlayer HLS.js integrations report the first 403 they observe
+for each HLS instance. HLS.js may already have made internal loader attempts.
+The denial header is recorded as `api_closed`, `other`, or `unavailable`
+when the engine cannot read it, including when CORS hides the header. The
+main process associates a player start with an exact, recently issued
+`create_link` URL in that renderer when possible. It holds this lookup in
+bounded in-memory state. Logs contain only an opaque playback ID and matching
+operation ID. Unmatched playback still reports `linked: false`, with no link
+age or assumed portal identity. Static URLs, links older than the matching
+window, or URLs transformed before player startup may be unmatched.
 
 ## Request Transport and `cmd` Encoding
 
