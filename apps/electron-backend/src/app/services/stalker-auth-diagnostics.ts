@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { ipcMain } from 'electron';
 import {
     isStalkerAuthFailureResponse,
+    isStalkerSessionDiagnosticEvent,
     resolveStalkerPlaybackUrl,
     safeStalkerDiagnosticContext,
     safeStalkerDiagnosticId,
@@ -19,13 +20,6 @@ type Outcome =
     | 'transport-error'
     | 'cancelled';
 
-const sessionEvents = new Set([
-    'session_created',
-    'session_reused',
-    'session_renewed',
-    'portal_request_session_unavailable',
-    'watchdog_ping_session_unavailable',
-]);
 const hlsStages = new Set([
     'manifest',
     'level',
@@ -51,6 +45,10 @@ interface PlaybackDiagnostic {
 // different links on the same path. Neither it nor a derivative enters a log.
 const links = new Map<string, LinkDiagnostic>();
 const playbacks = new Map<string, PlaybackDiagnostic>();
+const lastWatchdogs = new Map<
+    string,
+    { startedAt: number; operationId: string; sessionGeneration?: number }
+>();
 
 export function stalkerAuthDiagnosticsEnabled(): boolean {
     return process.env.IPTVNATOR_STALKER_AUTH_DIAG === '1';
@@ -107,11 +105,7 @@ export function registerStalkerAuthDiagnosticEvents() {
     ipcMain.on(
         STALKER_AUTH_DIAGNOSTICS_CHANNEL,
         ({ sender }, kind: unknown, id: unknown, a: unknown, b: unknown) => {
-            if (
-                kind === 'session' &&
-                typeof id === 'string' &&
-                sessionEvents.has(id)
-            ) {
+            if (kind === 'session' && isStalkerSessionDiagnosticEvent(id)) {
                 const context = safeStalkerDiagnosticContext(a);
                 write(id, {
                     ...context,
@@ -139,6 +133,9 @@ export function registerStalkerAuthDiagnosticEvents() {
                 playbacks.delete(key);
                 const { link } = playback;
                 const now = performance.now();
+                const watchdog = link?.sourceTraceId
+                    ? lastWatchdogs.get(`${sender.id}:${link.sourceTraceId}`)
+                    : undefined;
                 write('hls_first_403', {
                     playbackId,
                     ...safeStalkerDiagnosticContext(link),
@@ -154,6 +151,11 @@ export function registerStalkerAuthDiagnosticEvents() {
                             ? a
                             : 'unknown',
                     httpStatus: 403,
+                    lastWatchdogOperationId: watchdog?.operationId,
+                    lastWatchdogSessionGeneration: watchdog?.sessionGeneration,
+                    sinceWatchdogStartMs: watchdog
+                        ? Math.round(now - watchdog.startedAt)
+                        : undefined,
                     denialReason:
                         b === 'unavailable' ? b : safeStalkerHlsDenyReason(b),
                     sincePlaybackStartMs: Math.round(now - playback.startedAt),
@@ -188,6 +190,17 @@ export function beginStalkerRequestDiagnostic(
               : operation === 'create_link'
                 ? 'playback_link'
                 : 'portal_request';
+    if (
+        scope === 'watchdog_ping' &&
+        payload.params.type === 'watchdog' &&
+        context.sourceTraceId
+    ) {
+        putBounded(lastWatchdogs, `${senderId}:${context.sourceTraceId}`, {
+            startedAt,
+            operationId: context.operationId,
+            sessionGeneration: context.sessionGeneration,
+        });
+    }
     write(
         scope === 'playback_link'
             ? 'playback_link_requested'

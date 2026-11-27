@@ -1,9 +1,12 @@
 import {
+    getStalkerAuthDiagnostics,
     isFullStalkerPortalPlaylist,
     type Playlist,
 } from '@iptvnator/shared/interfaces';
 import type { createLogger } from '@iptvnator/portal/shared/util';
 import { createBackgroundInterval } from './background-interval';
+import { createStalkerRequestDiagnostic } from './stalker-diagnostic-context';
+import type { StalkerRequestOptions } from './stalker-request-options';
 
 /**
  * The portal expects `get_events` every `watchdog_timeout` seconds — 120 by
@@ -25,7 +28,8 @@ export interface StalkerWatchdogDeps {
     /** Sends one authenticated `get_events` ping. */
     sendRequest: (
         playlist: Playlist,
-        params: Record<string, string | number>
+        params: Record<string, string | number>,
+        options?: StalkerRequestOptions
     ) => Promise<unknown>;
     /**
      * Reads the persisted row for a playlist. The row is the source of truth
@@ -47,9 +51,9 @@ interface WatchdogTimers {
  * Keeps the active full portal's session "online" by pinging `get_events`.
  *
  * The cadence comes from the profile (`watchdog_timeout` + `timeslot`); until
- * a profile has been decoded the documented default of 120 s applies. A missed
- * ping never invalidates authentication — it only affects the portal's
- * "online" reporting — so failures are logged and never retried or escalated.
+ * a profile has been decoded the documented default of 120 s applies.
+ * The shared authenticated client handles token refusals. The controller
+ * logs ping failures and continues with the next scheduled tick.
  */
 export class StalkerWatchdogController {
     private readonly timers = new Map<string, WatchdogTimers>();
@@ -145,7 +149,7 @@ export class StalkerWatchdogController {
         }
 
         this.timers.set(playlistId, {});
-        void this.sendPing(playlistId, '1');
+        void this.sendPing(playlistId, '1', this.timingFor(playlistId));
         this.schedule(playlistId);
     }
 
@@ -195,7 +199,10 @@ export class StalkerWatchdogController {
             // Chromium's one-minute wake-up limit for hidden pages must still
             // see get_events on time while the window is minimized.
             current.stopInterval = createBackgroundInterval(() => {
-                void this.sendPing(playlistId, '0');
+                void this.sendPing(playlistId, '0', {
+                    periodSeconds,
+                    timeslotSeconds,
+                });
             }, periodSeconds * 1000);
         };
 
@@ -240,10 +247,28 @@ export class StalkerWatchdogController {
             : playlist;
     }
 
-    private async sendPing(playlistId: string, init: '0' | '1'): Promise<void> {
-        if (this.inFlight.has(playlistId)) {
-            return;
+    private async sendPing(
+        playlistId: string,
+        init: '0' | '1',
+        timing: StalkerWatchdogTiming
+    ): Promise<void> {
+        const trace = createStalkerRequestDiagnostic(playlistId);
+        const diagnostic = trace && {
+            ...trace,
+            watchdogPhase:
+                init === '1' ? ('init' as const) : ('periodic' as const),
+            watchdogPeriodSeconds: timing.periodSeconds,
+            watchdogTimeslotSeconds: timing.timeslotSeconds,
+        };
+        const overlapping = this.inFlight.has(playlistId);
+        if (diagnostic) {
+            getStalkerAuthDiagnostics()?.session(
+                overlapping ? 'watchdog_tick_skipped' : 'watchdog_tick',
+                diagnostic,
+                'get_events'
+            );
         }
+        if (overlapping) return;
 
         // Claimed BEFORE the row read: it awaits, and two overlapping pings
         // passing the check together would double-fire the keepalive.
@@ -260,14 +285,19 @@ export class StalkerWatchdogController {
                 return;
             }
 
-            await this.deps.sendRequest(playlist, {
+            const params = {
                 type: 'watchdog',
                 action: 'get_events',
                 event_active_id: '0',
                 cur_play_type: '0',
                 init,
                 JsHttpRequest: '1-xml',
-            });
+            };
+            if (diagnostic) {
+                await this.deps.sendRequest(playlist, params, { diagnostic });
+            } else {
+                await this.deps.sendRequest(playlist, params);
+            }
         } catch (error) {
             // Keep failures non-fatal; the next tick can recover after a
             // token refresh. The shared client may retire the refused

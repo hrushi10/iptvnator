@@ -5,9 +5,11 @@ import {
     isFullStalkerPortalPlaylist,
     type Playlist,
     STALKER_REQUEST,
+    type StalkerDiagnosticContext,
 } from '@iptvnator/shared/interfaces';
 import type { DataService } from '@iptvnator/services';
 import { StalkerPortalError } from './stalker-portal-error';
+import { createStalkerRequestDiagnostic } from './stalker-diagnostic-context';
 import { isStalkerAuthorizationFailure } from './stalker-response-classification';
 import { stalkerSessionFingerprint } from './stalker-session-store';
 import type {
@@ -15,8 +17,7 @@ import type {
     StalkerTokenResult,
 } from './stalker-token-cache';
 
-interface RequestAttempt {
-    operationId: string;
+interface RequestAttempt extends StalkerDiagnosticContext {
     authAttempt: 1 | 2;
     renewalAttempted: boolean;
 }
@@ -49,15 +50,14 @@ export class StalkerAuthenticatedRequestClient {
         const configuration = { ...playlist } as Playlist;
         const sessionFingerprint = stalkerSessionFingerprint(configuration);
         const bridge = getStalkerAuthDiagnostics();
-        const attempt =
+        const trace =
+            options.diagnostic ??
+            (previousAttempt
+                ? undefined
+                : createStalkerRequestDiagnostic(configuration._id));
+        const attempt: RequestAttempt | undefined =
             previousAttempt ??
-            (bridge
-                ? ({
-                      operationId: crypto.randomUUID(),
-                      authAttempt: 1,
-                      renewalAttempted: false,
-                  } as const)
-                : undefined);
+            (trace && { ...trace, authAttempt: 1, renewalAttempted: false });
         const watchdog =
             params.action === 'get_events' && params.type === 'watchdog';
         let session: StalkerTokenResult;
@@ -94,6 +94,27 @@ export class StalkerAuthenticatedRequestClient {
             renewalAttempted: true,
         };
 
+        const retireFailed = () => {
+            const cachedSessionGeneration = diagnostic
+                ? this.tokens.diagnosticSession(configuration._id)?.generation
+                : undefined;
+            const cachedTokenRetired = this.tokens.retireFailed(
+                configuration._id,
+                token
+            );
+            if (diagnostic) {
+                bridge?.session(
+                    'session_auth_refusal',
+                    {
+                        ...diagnostic,
+                        cachedSessionGeneration,
+                        cachedTokenRetired,
+                    },
+                    params.action
+                );
+            }
+        };
+
         try {
             const response = await this.dataService.sendIpcEvent<T>(
                 STALKER_REQUEST,
@@ -112,7 +133,7 @@ export class StalkerAuthenticatedRequestClient {
                 return this.handleAuthorizationFailure<T>(
                     configuration,
                     params,
-                    token,
+                    retireFailed,
                     response,
                     retryOnAuthFailure,
                     options,
@@ -128,7 +149,7 @@ export class StalkerAuthenticatedRequestClient {
                 throw error;
             }
             if (isStalkerAuthorizationFailure(error)) {
-                this.tokens.retireFailed(configuration._id, token);
+                retireFailed();
                 if (
                     retryOnAuthFailure &&
                     isFullStalkerPortalPlaylist(configuration)
@@ -151,13 +172,13 @@ export class StalkerAuthenticatedRequestClient {
     private handleAuthorizationFailure<T>(
         playlist: Playlist,
         params: Record<string, string | number>,
-        failedToken: string | null,
+        retireFailed: () => void,
         failure: unknown,
         retryOnAuthFailure: boolean,
         options: StalkerRequestOptions,
         retryAttempt?: RequestAttempt
     ): Promise<T> {
-        this.tokens.retireFailed(playlist._id, failedToken);
+        retireFailed();
         if (retryOnAuthFailure && isFullStalkerPortalPlaylist(playlist)) {
             return this.request<T>(
                 playlist,

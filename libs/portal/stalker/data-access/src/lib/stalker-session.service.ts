@@ -93,8 +93,8 @@ export class StalkerSessionService {
         this.logger
     );
     private readonly watchdog = new StalkerWatchdogController({
-        sendRequest: (playlist, params) =>
-            this.makeAuthenticatedRequest(playlist, params, false),
+        sendRequest: (playlist, params, options) =>
+            this.makeAuthenticatedRequest(playlist, params, false, options),
         readPersistedPlaylist: (playlistId) =>
             this.sessionStore.readRow(playlistId),
         logger: this.logger,

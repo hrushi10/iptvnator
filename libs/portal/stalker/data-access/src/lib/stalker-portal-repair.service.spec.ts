@@ -143,6 +143,33 @@ describe('StalkerPortalRepairService', () => {
     });
 
     describe('shouldAttemptRepair', () => {
+        it('logs actual discovery once for an eligible, previously unprobed source', async () => {
+            const session = jest.fn();
+            Object.defineProperty(globalThis, 'stalkerAuthDiagnostics', {
+                configurable: true,
+                value: { session },
+            });
+            const diagnostic = {
+                operationId: '55555555-5555-4555-8555-555555555555',
+            };
+            try {
+                discover.mockResolvedValue({ status: 'unreachable' });
+                expect(session).not.toHaveBeenCalled();
+                await expect(
+                    service.repairPortal(MISCLASSIFIED, { diagnostic })
+                ).resolves.toBeNull();
+                await expect(
+                    service.repairPortal(MISCLASSIFIED, { diagnostic })
+                ).resolves.toBeNull();
+                expect(discover).toHaveBeenCalledTimes(1);
+                expect(session.mock.calls).toEqual([
+                    ['portal_repair_probe_started', diagnostic],
+                ]);
+            } finally {
+                Reflect.deleteProperty(globalThis, 'stalkerAuthDiagnostics');
+            }
+        });
+
         it('triggers on the middleware plain-text auth bodies', () => {
             expect(
                 service.shouldAttemptRepair(

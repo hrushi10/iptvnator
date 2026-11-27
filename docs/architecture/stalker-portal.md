@@ -1056,12 +1056,30 @@ Set `IPTVNATOR_STALKER_AUTH_DIAG=1` before launching Electron to write the
 `[IPTV-AUTH-DIAG]` timeline described in the
 [Electron debugging guide](../development/electron-debugging.md#stalker-authentication-and-hls-403).
 The main-process timeline includes allowlisted operation names, response
-classifications and status codes. Renderer session generations are local
-counters for session adoption. A repeated generation identifies the same
-in-memory adoption, even when multiple operations share the session.
-`sameGenerationAsWatchdog` compares with the last dispatched ping for that
-playlist. A second request attempt indicates that the auth retry path ran.
-A matching handshake event shows that retry actually negotiated a session.
+classifications and status codes. Its random `sourceTraceId` groups a playlist's
+events for one renderer run. Renderer session generations count local session
+adoptions. `sameGenerationAsWatchdog` compares a request with the previous
+watchdog dispatch for the same playlist. A second request attempt indicates
+that the auth retry path ran. A matching handshake shows that retry actually
+negotiated a session.
+
+- `watchdog_tick` shows the scheduled phase, period and timeslot. A tick already
+  waiting on an in-flight ping records `watchdog_tick_skipped`. Join the tick
+  to its `watchdog_ping_start` by operation ID to distinguish scheduled timing
+  from a request delayed by row lookup or authentication.
+- `session_auth_refusal` records the generation that was refused, the currently
+  cached generation if present, and whether the matching token was retired.
+  A successful `get_events` response does not replace the token. A late
+  refusal only retires the cached token if its value still matches the one
+  that failed. The watchdog does not invoke the lazy repair coordinator.
+- For playlist-backed requests, `portal_repair_requested` records a failure that
+  reached the existing repair hook. `portal_repair_probe_started` means the
+  repair service actually reached discovery after its authority check.
+  `portal_repair_applied` and `portal_repair_no_change` report what the request
+  pipeline received. `requestAfterRepair` marks the retry of that operation,
+  and `usedRepairOverride` marks routing through an already-installed override.
+  A category request can also succeed after an ordinary handshake without
+  reaching the repair hook.
 
 The HTML5 and ArtPlayer HLS.js integrations report the first 403 they observe
 for each HLS instance. HLS.js may already have made internal loader attempts.
@@ -1069,9 +1087,12 @@ The denial header is recorded as `api_closed`, `other`, or `unavailable`
 when the engine cannot read it, including when CORS hides the header. The
 main process associates a player start with an exact, recently issued
 `create_link` URL in that renderer when possible. It holds this lookup in
-bounded in-memory state. Logs contain only an opaque playback ID and matching
-operation ID. Unmatched playback still reports `linked: false`, with no link
-age or assumed portal identity. Static URLs, links older than the matching
+bounded in-memory state. A linked 403 reports the last watchdog dispatch for
+the same source at failure time, including its operation ID, generation, and
+elapsed time since dispatch. Compare those fields with link age and the
+watchdog reply to investigate a timing correlation. The watchdog's cadence
+alone does not establish how a provider authorizes media. Unmatched playback
+reports `linked: false`, with no link age or inferred watchdog association. Static URLs, links older than the matching
 window, or URLs transformed before player startup may be unmatched.
 
 ## Request Transport and `cmd` Encoding

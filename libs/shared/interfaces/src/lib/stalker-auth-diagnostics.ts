@@ -16,20 +16,45 @@ const operations = new Set<string>([
     'get_channels',
 ]);
 
-export type StalkerSessionDiagnosticEvent =
-    | 'session_created'
-    | 'session_reused'
-    | 'session_renewed'
-    | 'portal_request_session_unavailable'
-    | 'watchdog_ping_session_unavailable';
+const sessionEvents = [
+    'session_created',
+    'session_reused',
+    'session_renewed',
+    'session_auth_refusal',
+    'portal_request_session_unavailable',
+    'watchdog_ping_session_unavailable',
+    'watchdog_tick',
+    'watchdog_tick_skipped',
+    'portal_repair_requested',
+    'portal_repair_probe_started',
+    'portal_repair_applied',
+    'portal_repair_no_change',
+] as const;
+
+export type StalkerSessionDiagnosticEvent = (typeof sessionEvents)[number];
+const sessionEventNames = new Set<string>(sessionEvents);
+
+export function isStalkerSessionDiagnosticEvent(
+    value: unknown
+): value is StalkerSessionDiagnosticEvent {
+    return typeof value === 'string' && sessionEventNames.has(value);
+}
 
 export interface StalkerDiagnosticContext {
     operationId?: string;
+    sourceTraceId?: string;
     sessionGeneration?: number;
     authAttempt?: number;
     sinceHandshakeMs?: number;
     renewalAttempted?: boolean;
     sameGenerationAsWatchdog?: boolean;
+    watchdogPhase?: 'init' | 'periodic';
+    watchdogPeriodSeconds?: number;
+    watchdogTimeslotSeconds?: number;
+    cachedSessionGeneration?: number;
+    cachedTokenRetired?: boolean;
+    requestAfterRepair?: boolean;
+    usedRepairOverride?: boolean;
 }
 
 export interface StalkerAuthDiagnosticBridge {
@@ -83,6 +108,7 @@ export function safeStalkerDiagnosticContext(
     const input = value as Record<string, unknown>;
     return {
         operationId: safeStalkerDiagnosticId(input['operationId']),
+        sourceTraceId: safeStalkerDiagnosticId(input['sourceTraceId']),
         sessionGeneration: diagnosticInteger(input['sessionGeneration'], 1),
         authAttempt: diagnosticInteger(input['authAttempt'], 1, 2),
         sinceHandshakeMs: diagnosticInteger(input['sinceHandshakeMs']),
@@ -90,6 +116,28 @@ export function safeStalkerDiagnosticContext(
         sameGenerationAsWatchdog: diagnosticBoolean(
             input['sameGenerationAsWatchdog']
         ),
+        watchdogPhase:
+            input['watchdogPhase'] === 'init' ||
+            input['watchdogPhase'] === 'periodic'
+                ? input['watchdogPhase']
+                : undefined,
+        watchdogPeriodSeconds: diagnosticInteger(
+            input['watchdogPeriodSeconds'],
+            30,
+            3600
+        ),
+        watchdogTimeslotSeconds: diagnosticInteger(
+            input['watchdogTimeslotSeconds'],
+            0,
+            3599
+        ),
+        cachedSessionGeneration: diagnosticInteger(
+            input['cachedSessionGeneration'],
+            1
+        ),
+        cachedTokenRetired: diagnosticBoolean(input['cachedTokenRetired']),
+        requestAfterRepair: diagnosticBoolean(input['requestAfterRepair']),
+        usedRepairOverride: diagnosticBoolean(input['usedRepairOverride']),
     };
 }
 

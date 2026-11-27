@@ -352,6 +352,42 @@ describe('executeStalkerRequest lazy portal repair', () => {
         expect(deps.dataService.sendIpcEvent).not.toHaveBeenCalled();
     });
 
+    it('records lazy repair and marks the correlated category retry', async () => {
+        const session = jest.fn();
+        Object.defineProperty(globalThis, 'stalkerAuthDiagnostics', {
+            configurable: true,
+            value: { session },
+        });
+        try {
+            const deps = createDeps();
+            const send = jest.mocked(deps.dataService.sendIpcEvent);
+            send.mockResolvedValueOnce(
+                'Authorization failed.'
+            ).mockResolvedValueOnce({ js: [] });
+            deps.portalRepair = createRepair({
+                shouldAttemptRepair: jest.fn().mockReturnValue(true),
+                repairPortal: jest.fn().mockResolvedValue({
+                    ...PLAYLIST,
+                    portalUrl: 'https://repaired.example.test/portal.php',
+                }),
+            });
+
+            await expect(
+                executeStalkerRequest(deps, PLAYLIST, CATEGORY_PARAMS)
+            ).resolves.toEqual({ js: [] });
+            const [first, retry] = send.mock.calls.map(
+                ([, payload]) => (payload as { diagnostic: object }).diagnostic
+            );
+            expect(retry).toEqual({ ...first, requestAfterRepair: true });
+            expect(session.mock.calls).toEqual([
+                ['portal_repair_requested', first, CATEGORY_PARAMS.action],
+                ['portal_repair_applied', first, CATEGORY_PARAMS.action],
+            ]);
+        } finally {
+            Reflect.deleteProperty(globalThis, 'stalkerAuthDiagnostics');
+        }
+    });
+
     it('never repairs on healthy responses', async () => {
         const deps = createDeps();
         const repair = createRepair();

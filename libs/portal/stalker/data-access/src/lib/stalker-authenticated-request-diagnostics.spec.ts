@@ -93,6 +93,21 @@ describe('Stalker request diagnostic generations', () => {
                 sameGenerationAsWatchdog: true,
             }),
         ]);
+        expect(
+            contexts.every(
+                (ctx) => ctx.sourceTraceId === contexts[0].sourceTraceId
+            )
+        ).toBe(true);
+        expect(bridge.session).toHaveBeenCalledWith(
+            'session_auth_refusal',
+            expect.objectContaining({
+                operationId: contexts[0].operationId,
+                sessionGeneration: 1,
+                cachedSessionGeneration: 1,
+                cachedTokenRetired: true,
+            }),
+            'get_events'
+        );
         expect(bridge.session).toHaveBeenCalledWith(
             'session_renewed',
             expect.objectContaining({
@@ -100,6 +115,37 @@ describe('Stalker request diagnostic generations', () => {
                 sessionGeneration: 2,
             })
         );
+    });
+
+    it('reports a late watchdog refusal without retiring the newer cached token', async () => {
+        let refuse!: (message: string) => void;
+        send.mockReturnValueOnce(
+            new Promise<string>((resolve) => {
+                refuse = resolve;
+            })
+        );
+        const pending = client.request(
+            playlist,
+            { type: 'watchdog', action: 'get_events' },
+            false
+        );
+        await Promise.resolve();
+        expect(send).toHaveBeenCalledTimes(1);
+        tokens.set(playlist._id, 'replacement-token', 'fingerprint');
+        refuse('Authorization failed.');
+
+        await expect(pending).rejects.toMatchObject({ kind: 'auth-failed' });
+        expect(bridge.session).toHaveBeenCalledWith(
+            'session_auth_refusal',
+            expect.objectContaining({
+                sessionGeneration: 1,
+                cachedSessionGeneration: 2,
+                cachedTokenRetired: false,
+            }),
+            'get_events'
+        );
+        expect(tokens.get(playlist._id)).toBe('replacement-token');
+        expect(handshake).not.toHaveBeenCalled();
     });
 
     it('keeps the same operation ID on the ordinary request retry', async () => {

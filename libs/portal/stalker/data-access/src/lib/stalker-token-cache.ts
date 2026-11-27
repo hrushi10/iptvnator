@@ -3,6 +3,7 @@ import {
     type StalkerDiagnosticContext,
 } from '@iptvnator/shared/interfaces';
 import type { StalkerAuthenticationResult } from './stalker-auth.types';
+import { stalkerDiagnosticSourceId } from './stalker-diagnostic-context';
 
 interface DiagnosticSession {
     generation: number;
@@ -81,6 +82,7 @@ export class StalkerTokenCache {
                       : 'session_created';
             bridge?.session(event, {
                 operationId: handshake?.operationId,
+                sourceTraceId: stalkerDiagnosticSourceId(playlistId),
                 sessionGeneration: diagnostic.generation,
                 sinceHandshakeMs:
                     diagnostic.handshakeAt === undefined
@@ -157,10 +159,11 @@ export class StalkerTokenCache {
      * cached a fresh token — deleting blindly would kill that fresh token
      * and trigger a cascade of competing handshakes on strict portals.
      */
-    retireFailed(playlistId: string, failedToken: string | null): void {
-        if (failedToken && this.get(playlistId) === failedToken) {
-            this.clear(playlistId);
-        }
+    retireFailed(playlistId: string, failedToken: string | null): boolean {
+        if (!failedToken || this.get(playlistId) !== failedToken) return false;
+
+        this.clear(playlistId);
+        return true;
     }
 
     getPending(playlistId: string): StalkerPendingAuth | undefined {

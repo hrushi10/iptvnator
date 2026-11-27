@@ -71,6 +71,48 @@ describe('StalkerWatchdogController', () => {
         );
     });
 
+    it('labels the initial and default 120 s periodic pings without exporting the playlist ID', async () => {
+        const session = jest.fn();
+        Object.defineProperty(globalThis, 'stalkerAuthDiagnostics', {
+            configurable: true,
+            value: { session },
+        });
+        try {
+            controller.setActivePlaylist(playlist);
+            await flush();
+            jest.advanceTimersByTime(119_999);
+            await flush();
+            expect(sendRequest).toHaveBeenCalledTimes(1);
+
+            jest.advanceTimersByTime(1);
+            await flush();
+            const [initial, periodic] = sendRequest.mock.calls.map(
+                ([, , options]) => options.diagnostic
+            );
+            expect(initial).toMatchObject({
+                sourceTraceId: expect.any(String),
+                watchdogPeriodSeconds: 120,
+                watchdogTimeslotSeconds: 0,
+                watchdogPhase: 'init',
+            });
+            expect(periodic).toMatchObject({
+                sourceTraceId: initial.sourceTraceId,
+                watchdogPeriodSeconds: 120,
+                watchdogPhase: 'periodic',
+            });
+            expect(periodic.operationId).not.toBe(initial.operationId);
+            expect(session.mock.calls).toEqual([
+                ['watchdog_tick', initial, 'get_events'],
+                ['watchdog_tick', periodic, 'get_events'],
+            ]);
+            expect(JSON.stringify(session.mock.calls)).not.toContain(
+                playlist._id
+            );
+        } finally {
+            Reflect.deleteProperty(globalThis, 'stalkerAuthDiagnostics');
+        }
+    });
+
     it('reschedules to the profile cadence with the timeslot offset', async () => {
         controller.setActivePlaylist(playlist);
         await flush();

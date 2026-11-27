@@ -114,6 +114,67 @@ describe('Stalker authentication diagnostic output', () => {
         );
     });
 
+    it('reports the last watchdog for the matching source at the observed media failure', () => {
+        jest.useFakeTimers();
+        try {
+            const send = listen();
+            const sourceTraceId = '77777777-7777-4777-8777-777777777777';
+            const periodicOperation = '88888888-8888-4888-8888-888888888888';
+            const init = beginStalkerRequestDiagnostic(9, {
+                url: portal,
+                params: { type: 'watchdog', action: 'get_events' },
+                diagnostic: {
+                    sourceTraceId,
+                    sessionGeneration: 3,
+                    watchdogPhase: 'init',
+                },
+            });
+            init?.response(200, { js: {} });
+            beginStalkerRequestDiagnostic(9, {
+                url: portal,
+                params: { action: 'create_link' },
+                diagnostic: {
+                    operationId,
+                    sourceTraceId,
+                    sessionGeneration: 3,
+                },
+            })?.response(200, { js: { cmd: playbackUrl } });
+            send(9, 'playback-started', playbackId, playbackUrl);
+            jest.advanceTimersByTime(120_000);
+            beginStalkerRequestDiagnostic(9, {
+                url: portal,
+                params: { type: 'watchdog', action: 'get_events' },
+                diagnostic: {
+                    operationId: periodicOperation,
+                    sourceTraceId,
+                    sessionGeneration: 4,
+                    watchdogPhase: 'periodic',
+                    watchdogPeriodSeconds: 120,
+                },
+            })?.response(200, { js: {} });
+
+            jest.advanceTimersByTime(600);
+            beginStalkerRequestDiagnostic(10, {
+                url: portal,
+                params: { type: 'watchdog', action: 'get_events' },
+                diagnostic: { sourceTraceId, sessionGeneration: 99 },
+            });
+            send(9, 'hls-forbidden', playbackId, 'level', 'api_closed');
+            expect(records().at(-1)).toMatchObject({
+                event: 'hls_first_403',
+                operationId,
+                sourceTraceId,
+                sessionGeneration: 3,
+                lastWatchdogOperationId: periodicOperation,
+                lastWatchdogSessionGeneration: 4,
+                sinceWatchdogStartMs: 600,
+                sincePlaybackLinkMs: 120_600,
+            });
+        } finally {
+            jest.useRealTimers();
+        }
+    });
+
     it('does not correlate across renderers and allowlists all IPC fields', () => {
         const send = listen();
         beginStalkerRequestDiagnostic(9, {
@@ -130,6 +191,13 @@ describe('Stalker authentication diagnostic output', () => {
                 raw: portal,
                 authAttempt: -1,
                 renewalAttempted: 'secret',
+                sourceTraceId: playbackUrl,
+                watchdogPhase: portal,
+                watchdogPeriodSeconds: 99999,
+                watchdogTimeslotSeconds: -1,
+                cachedSessionGeneration: 'secret',
+                cachedTokenRetired: 'secret',
+                usedRepairOverride: 'secret',
             },
             playbackUrl
         );

@@ -1,12 +1,14 @@
 import type { StalkerRequestOptions } from '../../stalker-request-options';
 import { DataService } from '@iptvnator/services';
 import {
+    getStalkerAuthDiagnostics,
     isFullStalkerPortalPlaylist,
     Playlist,
     PlaylistMeta,
     STALKER_REQUEST,
 } from '@iptvnator/shared/interfaces';
 import { StalkerSessionService } from '../../stalker-session.service';
+import { createStalkerRequestDiagnostic } from '../../stalker-diagnostic-context';
 
 /**
  * The slice of `StalkerPortalRepairService` the request pipeline needs.
@@ -115,7 +117,7 @@ async function dispatchStalkerRequest<T>(
     options: StalkerRequestOptions = {}
 ): Promise<T> {
     if (isFullStalkerPortalPlaylist(playlist)) {
-        if (!options.silent) {
+        if (!options.silent && !options.diagnostic) {
             return deps.stalkerSession.makeAuthenticatedRequest<T>(
                 toStalkerSessionPlaylist(playlist),
                 params
@@ -141,6 +143,7 @@ async function dispatchStalkerRequest<T>(
         macAddress: playlist.macAddress,
         params,
         ...(options.silent ? { silent: true } : {}),
+        ...(options.diagnostic ? { diagnostic: options.diagnostic } : {}),
     });
     // Re-check after transport: Edit may have committed while the direct
     // request was in flight. In simple mode this guard remains network-free.
@@ -186,30 +189,48 @@ export async function executeStalkerRequest<T>(
     params: Record<string, string | number>,
     options: StalkerRequestOptions = {}
 ): Promise<T> {
+    const trace =
+        options.diagnostic ?? createStalkerRequestDiagnostic(playlist._id);
     await deps.portalRepair?.waitForPendingRepair?.(playlist._id);
     const effective = deps.portalRepair
         ? deps.portalRepair.applyOverride(playlist)
         : playlist;
+    const requestOptions = trace
+        ? {
+              ...options,
+              diagnostic: {
+                  ...trace,
+                  ...(effective !== playlist
+                      ? { usedRepairOverride: true }
+                      : {}),
+              },
+          }
+        : options;
+    const retryOptions = trace
+        ? { ...options, diagnostic: { ...trace, requestAfterRepair: true } }
+        : options;
 
     try {
         const response = await dispatchStalkerRequest<T>(
             deps,
             effective,
             params,
-            options
+            requestOptions
         );
 
         if (deps.portalRepair?.shouldAttemptRepair(effective, response)) {
-            const repaired = await deps.portalRepair.repairPortal(
+            const repaired = await repairWithDiagnostics(
+                deps.portalRepair,
                 effective,
-                options
+                requestOptions,
+                params.action
             );
             if (repaired) {
                 return dispatchStalkerRequest<T>(
                     deps,
                     repaired,
                     params,
-                    options
+                    retryOptions
                 );
             }
         }
@@ -217,20 +238,43 @@ export async function executeStalkerRequest<T>(
         return response;
     } catch (error) {
         if (deps.portalRepair?.shouldAttemptRepair(effective, error)) {
-            const repaired = await deps.portalRepair.repairPortal(
+            const repaired = await repairWithDiagnostics(
+                deps.portalRepair,
                 effective,
-                options
+                requestOptions,
+                params.action
             );
             if (repaired) {
                 return dispatchStalkerRequest<T>(
                     deps,
                     repaired,
                     params,
-                    options
+                    retryOptions
                 );
             }
         }
 
         throw error;
     }
+}
+
+function repairWithDiagnostics(
+    repair: StalkerPortalRepairApi,
+    playlist: PlaylistMeta,
+    options: StalkerRequestOptions,
+    operation: string | number | undefined
+) {
+    const bridge = getStalkerAuthDiagnostics();
+    const { diagnostic } = options;
+    if (!bridge || !diagnostic) return repair.repairPortal(playlist, options);
+
+    bridge.session('portal_repair_requested', diagnostic, operation);
+    return repair.repairPortal(playlist, options).then((repaired) => {
+        bridge.session(
+            repaired ? 'portal_repair_applied' : 'portal_repair_no_change',
+            diagnostic,
+            operation
+        );
+        return repaired;
+    });
 }

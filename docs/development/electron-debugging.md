@@ -95,8 +95,10 @@ Leave broad IPC, startup and console tracing off for this capture.
 
 Start capture before opening the active source. Select the HTML5 video player
 to reproduce the reported HTML5/HLS.js path. Play the affected title and note
-whether playback was active, paused, or resuming at the first failure. Then open one previously unopened category, replay the same title
-once, and try one other title if needed. Share the tagged log and the UTC
+whether playback was active, paused, or resuming at the first failure. If
+playback continues, capture at least two periodic watchdog ticks. After a
+failure, open one previously unopened category, replay the same title once,
+and try one other title if needed. Share the tagged log and the UTC
 times and order of these actions. Refer to titles generically. Keep raw
 DevTools output, HAR files, URLs and provider credentials private. The
 provider can use the UTC failure time, HTTP status and allowlisted denial

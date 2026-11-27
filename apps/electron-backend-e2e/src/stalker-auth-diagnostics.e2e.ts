@@ -135,6 +135,9 @@ test('@electron @stalker links a sanitized HLS denial to the Stalker playback li
                     denialReason: 'api_closed',
                     operationId: expect.any(String),
                     sincePlaybackLinkMs: expect.any(Number),
+                    sinceWatchdogStartMs: expect.any(Number),
+                    lastWatchdogOperationId: expect.any(String),
+                    sourceTraceId: expect.any(String),
                 });
 
             const events = records();
@@ -150,7 +153,13 @@ test('@electron @stalker links a sanitized HLS denial to the Stalker playback li
                 expect.objectContaining({ event: 'handshake_success' })
             );
             expect(events).toContainEqual(
-                expect.objectContaining({ event: 'watchdog_ping_success' })
+                expect.objectContaining({
+                    event: 'watchdog_ping_success',
+                    operationId: media.lastWatchdogOperationId,
+                    sourceTraceId: media.sourceTraceId,
+                    sessionGeneration: media.lastWatchdogSessionGeneration,
+                    watchdogPhase: 'init',
+                })
             );
             expect(
                 events.filter(({ event }) => event === 'hls_first_403')

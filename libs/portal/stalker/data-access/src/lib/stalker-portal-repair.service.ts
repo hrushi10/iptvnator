@@ -3,6 +3,7 @@ import { Injectable, Injector, inject } from '@angular/core';
 import { firstValueFrom } from 'rxjs';
 import { PlaylistsService } from '@iptvnator/services';
 import {
+    getStalkerAuthDiagnostics,
     isFullStalkerPortalPlaylist,
     type PlaylistMeta,
 } from '@iptvnator/shared/interfaces';
@@ -364,6 +365,9 @@ export class StalkerPortalRepairService implements StalkerPortalRepairApi {
             return this.discardSupersededRepair(playlist);
         }
 
+        if (options.diagnostic) {
+            getStalkerAuthDiagnostics()?.session('portal_repair_probe_started', options.diagnostic);
+        }
         const outcome = await this.discovery.discover(
             playlist.portalUrl ?? '',
             playlist.macAddress ?? '',
